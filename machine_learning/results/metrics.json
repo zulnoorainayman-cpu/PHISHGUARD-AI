@@ -1,0 +1,53 @@
+{
+  "trained": true,
+  "model_type": "Random Forest",
+  "dataset": "PhiUSIIL_Phishing_URL_Dataset",
+  "dataset_rows_used": 235795,
+  "training_rows": 188636,
+  "test_rows": 47159,
+  "features": [
+    "URLLength",
+    "DomainLength",
+    "IsDomainIP",
+    "TLDLength",
+    "NoOfSubDomain",
+    "NoOfEqualsInURL",
+    "NoOfQMarkInURL",
+    "NoOfAmpersandInURL",
+    "IsHTTPS",
+    "NoOfDigitsInURL"
+  ],
+  "label_mapping": {
+    "0": "Phishing",
+    "1": "Legitimate"
+  },
+  "split": {
+    "test_size": 0.2,
+    "random_state": 42,
+    "stratified": true
+  },
+  "accuracy": 0.99648,
+  "precision_phishing": 0.998407,
+  "recall_phishing": 0.993363,
+  "f1_phishing": 0.995878,
+  "precision_legitimate": 0.99505,
+  "recall_legitimate": 0.998813,
+  "f1_legitimate": 0.996928,
+  "confusion_matrix_labels": [
+    "phishing_0",
+    "legitimate_1"
+  ],
+  "confusion_matrix": [
+    [
+      20055,
+      134
+    ],
+    [
+      32,
+      26938
+    ]
+  ],
+  "training_seconds": 5.04,
+  "sklearn_version": "1.8.0",
+  "warning": "Evaluation is a held-out split from the same dataset; it is not a guarantee of real-world performance. This model uses 10 URL-derived dataset features, some of which may not be reproducible exactly by the live URL feature extractor."
+}
