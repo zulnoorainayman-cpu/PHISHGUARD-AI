@@ -1,41 +1,157 @@
+
 # PHISHGUARD AI
-Advanced Website Impersonation Intelligence Platform
 
-PHISHGUARD AI investigates public websites for potential impersonation signals. It can compare a suspect website with a user-supplied trusted reference, record evidence in SQLite, and export PDF/CSV reports.
+## AI-Based Phishing and Website Clone Detection System
 
-## Run on Windows
-1. Install Python 3.10+ and enable Add Python to PATH.
-2. Extract this folder.
-3. Double-click `run_project.bat`.
-4. Open http://127.0.0.1:5000. Keep the terminal window open while using the app.
+PHISHGUARD AI is a hybrid cybersecurity investigation platform designed to assess potentially phishing and brand-imitating websites using URL analysis, machine learning, brand intelligence, redirect-chain inspection, and website content comparison.
 
-## Current implementation status
-- Website URL validation and public-page retrieval with configured timeout/size limits.
-- Reference comparison using title, HTML tag structure, description, and hostname similarity.
-- HTTPS/certificate information, external-link host extraction, SQLite history, deletion, and PDF/CSV exports.
-- Flask API and modern light enterprise frontend.
-- A trained Random Forest provides a supplementary phishing-URL risk estimate using 10 URL-derived features; model metrics and artifact are included.
+## Features
 
-## Important limitations
-The current similarity comparison does not perform screenshot, logo, favicon, redirect-chain, WHOIS/domain-age, or external threat-feed analysis. A classification is an indicator, not a confirmed fraud determination. A valid HTTPS certificate does not establish that a website is genuine. Do not submit credentials to sites being investigated.
+- Automatic URL-based website assessment.
+- Reference-based website comparison.
+- Random Forest phishing URL-risk assessment.
+- Known-brand identification and lookalike-domain detection.
+- Redirect-chain inspection.
+- HTTPS and SSL certificate information.
+- Website metadata and HTML structure comparison.
+- Login form inspection when page retrieval succeeds.
+- Explainable investigation evidence.
+- Scan history with search and classification filters.
+- View and delete previous investigations.
+- PDF and CSV report generation.
+- Dashboard statistics and ML status.
 
-## Tests
-Run `python -m pytest tests -v` from the project folder after installing requirements.
+## Detection Classifications
 
+1. Potentially Original
+2. Potentially Cloned
+3. Suspected Brand Misuse
+4. Suspicious
+5. Inconclusive
 
-## Detection modes
+These classifications are investigative assessments, not definitive proof of malicious activity.
 
-1. **Reference-based detection:** enter the investigated website and the genuine website for the same brand.
-2. **Automatic brand detection:** enter only the investigated website. The system checks a small, explicit built-in catalogue (PayPal, Google, Microsoft, Amazon, Apple, Facebook, Instagram, Netflix, WhatsApp and Adobe), selects a likely candidate using hostname similarity and page title/description terms, and compares against that catalogue entry's official URL.
+## Detection Modes
 
-Automatic brand identification is a heuristic starter feature, not a live threat-intelligence service. The catalogue is limited, page metadata can be copied, and its match score is not a probability. A result labelled **Suspected Brand Misuse** is an investigative signal, not proof of fraud. A lack of a match does not establish that a site is safe.
+### 1. Automatic Detection
 
+Enter only the website URL.
 
-## Machine-learning model scope
-The bundled PhiUSIIL model estimates phishing-like URL patterns. It does not independently detect visual website clones. Clone comparison and automatic brand identification remain separate evidence-based components. See `documentation/DATASET_DETAILS.md` for dataset labels, split strategy, metrics and limitations.
+The system evaluates URL characteristics, known-brand similarity, machine-learning risk indicators, and redirect information.
 
+The built-in brand catalogue includes:
 
-## Machine-learning model scope
-The bundled PhiUSIIL model estimates phishing-like URL patterns. It does not independently detect visual website clones. Clone comparison and automatic brand identification remain separate evidence-based components. See `documentation/DATASET_DETAILS.md` for dataset labels, split strategy, metrics and limitations.
+- PayPal
+- Google
+- Microsoft
+- Amazon
+- Apple
+- Facebook
+- Instagram
+- Netflix
+- WhatsApp
+- Adobe
 
-The dataset is stored as a ZIP archive under `machine_learning/datasets/` to keep the individual file small enough for GitHub web uploads. The training script reads the archive directly.
+### 2. Reference-Based Detection
+
+Enter the suspicious website URL and a trusted official reference URL.
+
+The system compares available website information, including page titles, metadata, HTML structure, and hostname similarity.
+
+## Technology Stack
+
+- Python
+- Flask
+- HTML
+- CSS
+- JavaScript
+- Scikit-learn
+- Random Forest
+- Pandas
+- NumPy
+- SQLite
+- ReportLab
+- Requests
+
+## Machine Learning
+
+PHISHGUARD AI uses a trained Random Forest model to estimate phishing-like URL patterns using URL-derived features.
+
+The ML assessment is supplementary evidence. It does not independently prove that a website is fraudulent or visually cloned.
+
+## Redirect Intelligence
+
+The system inspects HTTP redirect chains when website retrieval succeeds.
+
+It records redirect destinations, cross-domain transitions, and HTTPS-to-HTTP downgrades.
+
+Redirect indicators are supporting evidence and do not independently establish maliciousness.
+
+## Installation on Windows
+
+1. Install Python 3.10 or newer.
+2. Open the project directory.
+3. Create a virtual environment:
+
+   `python -m venv .venv`
+
+4. Activate it:
+
+   `.venv\Scripts\activate`
+
+5. Install dependencies:
+
+   `pip install -r requirements.txt`
+
+6. Start the application:
+
+   `python backend/app.py`
+
+7. Open:
+
+   `http://127.0.0.1:5000`
+
+## Testing
+
+Run the automated tests:
+
+`python -m pytest -v`
+
+## Deployment
+
+The application can be deployed as a Python Flask web service.
+
+Build command:
+
+`pip install -r requirements.txt`
+
+Start command:
+
+`python backend/app.py`
+
+The Flask application reads the deployment platform's PORT environment variable and listens on all interfaces.
+
+## Security Safeguards
+
+- Only HTTP and HTTPS URLs are accepted.
+- Private and local network addresses are blocked by backend validation.
+- Page retrieval uses configured timeouts and response-size limits.
+- Credentials are never requested or submitted.
+
+## Limitations
+
+- URL similarity does not prove that a website is a clone.
+- The brand catalogue is limited.
+- Website content comparison depends on successful page retrieval.
+- Screenshot-based visual clone comparison is not implemented.
+- The ML model estimates URL-based phishing risk, not confirmed fraud.
+- Redirect analysis may be incomplete when a website cannot be reached.
+- HTTPS does not guarantee that a website is legitimate.
+- Free hosting storage may be temporary; important reports should be backed up.
+
+## Project Purpose
+
+PHISHGUARD AI demonstrates how machine learning, website analysis, and cybersecurity techniques can be combined into an explainable website investigation platform.
+
+**Project:** PHISHGUARD AI  
+**Category:** Cybersecurity and Machine Learning
