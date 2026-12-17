@@ -146,7 +146,7 @@ async function loadDash() {
         const m = await api('/api/model');
 
         $('modelbox').textContent = m.trained
-            ? `Trained model available · Accuracy ${(m.accuracy * 100).toFixed(1)}% · F1 ${(m.f1 * 100).toFixed(1)}% (${m.dataset})`
+            ? `Trained model available · Accuracy ${(Number(m.accuracy) * 100).toFixed(1)}% · F1 ${(Number(m.f1 ?? m.precision_phishing) * 100).toFixed(1)}% (${m.dataset || 'PhiUSIIL'})`
             : (m.message || 'Training pending. Current website classification uses rule-based analysis.');
 
     } catch (e) {
@@ -397,7 +397,6 @@ async function run(btn, out, fn) {
         const result = await fn();
         showResult(out, result);
 
-        // Update the saved history after a successful scan.
         await loadHistory();
         await loadDash();
     } catch (e) {
@@ -480,7 +479,6 @@ $('w_go').onclick = startWebsiteScan;
 /* Scan history */
 
 let historyRequestNumber = 0;
-let historyBusy = false;
 
 async function loadHistory() {
     const requestNumber = ++historyRequestNumber;
@@ -502,7 +500,6 @@ async function loadHistory() {
             `/api/scans?q=${encodeURIComponent(q)}&type=website&classification=${encodeURIComponent(c)}`
         );
 
-        // Ignore an older response if a newer search has started.
         if (requestNumber !== historyRequestNumber) return;
 
         $('h_list').innerHTML = rows.length
@@ -656,7 +653,6 @@ document.addEventListener('click', async e => {
                     <p>Investigation ${esc(scanId)} has been removed from history.</p>
                 </div>`;
 
-            // Reload history and dashboard statistics.
             await loadHistory();
             await loadDash();
 
@@ -716,25 +712,67 @@ async function loadML() {
     try {
         const m = await api('/api/model');
 
+        const percent = value => {
+            if (value === null || value === undefined || value === '') {
+                return 'Not available';
+            }
+
+            const number = Number(value);
+
+            return Number.isFinite(number)
+                ? (number * 100).toFixed(2) + '%'
+                : 'Not available';
+        };
+
+        const rowsValue = Number(m.rows ?? m.dataset_rows_used);
+        const featureCount = Number(
+            m.feature_count ?? (Array.isArray(m.features) ? m.features.length : NaN)
+        );
+
+        const rowsText = Number.isFinite(rowsValue)
+            ? rowsValue.toLocaleString()
+            : 'Not available';
+
+        const featuresText = Number.isFinite(featureCount)
+            ? featureCount
+            : 'Not available';
+
         $('ml_box').innerHTML = m.trained
             ? `<h3>Trained model available</h3>
-                <p class="subtle">Dataset: ${esc(m.dataset)} · ${esc(m.rows)} rows</p>
-                <p>
-                    Phishing-class precision ${(m.precision * 100).toFixed(1)}% ·
-                    Recall ${(m.recall * 100).toFixed(1)}% ·
-                    F1 ${(m.f1 * 100).toFixed(1)}% ·
-                    Overall accuracy ${(m.accuracy * 100).toFixed(1)}% ·
-                    ROC-AUC ${(m.roc_auc_phishing * 100).toFixed(1)}%
-                </p>
+
                 <p class="subtle">
-                    ${esc(m.split_method)}.
-                    ${esc(m.feature_count)} URL-derived features.
+                    Dataset: ${esc(m.dataset || 'PhiUSIIL_Phishing_URL_Dataset')}
+                    · ${esc(rowsText)} rows
+                </p>
+
+                <p>
+                    Phishing-class precision: ${percent(m.precision ?? m.precision_phishing)} ·
+                    Recall: ${percent(m.recall ?? m.recall_phishing)} ·
+                    F1: ${percent(m.f1 ?? m.f1_phishing)} ·
+                    Overall accuracy: ${percent(m.accuracy)}
+                </p>
+
+                <p>
+                    ROC-AUC: ${percent(m.roc_auc_phishing ?? m.roc_auc)}
+                </p>
+
+                <p class="subtle">
+                    ${esc(m.split_method || 'Stratified train-test evaluation')}.
+                    ${esc(featuresText)} URL-derived features.
                     Model estimates phishing URL patterns and does not independently prove website cloning.
                 </p>
-                <pre>${esc(m.report || '')}</pre>`
+
+                <p class="subtle">
+                    ${esc(m.warning || 'Evaluation results are based on the reported dataset split and do not guarantee real-world performance.')}
+                </p>`
+
             : `<h3>Training pending</h3>
-                <p class="subtle">${esc(m.message || 'No verified model metrics are available yet.')}</p>
-                <p class="subtle">No model performance is claimed until a documented dataset has been used and evaluation metrics have been generated.</p>`;
+                <p class="subtle">
+                    ${esc(m.message || 'No verified model metrics are available yet.')}
+                </p>
+                <p class="subtle">
+                    No model performance is claimed until documented training and evaluation results are available.
+                </p>`;
 
     } catch (e) {
         $('ml_box').innerHTML =
