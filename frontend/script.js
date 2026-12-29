@@ -41,7 +41,6 @@ const displaySummary = s =>
 
 const tag = c => {
     const label = displayClassification(c);
-
     const badgeClass = c === 'Suspected Brand Misuse'
         ? 'b-suspicious'
         : 'b-' + String(c).toLowerCase().replace(/ /g, '-');
@@ -216,25 +215,18 @@ function redirectSection(a, heading = 'Smart redirect-chain analysis') {
         <div class="kv">
             <div>Redirect count</div>
             <div>${esc(redirectCount)}</div>
-
             <div>Original URL</div>
             <div>${esc(a.original_url || 'Not available')}</div>
-
             <div>Final destination</div>
             <div>${esc(a.final_url || 'Not available')}</div>
-
             <div>Original hostname</div>
             <div>${esc(a.original_host || 'Not available')}</div>
-
             <div>Final hostname</div>
             <div>${esc(a.final_host || 'Not available')}</div>
-
             <div>Cross-domain redirects</div>
             <div>${esc(crossDomainCount)}</div>
-
             <div>HTTPS downgrades</div>
             <div>${esc(downgradeCount)}</div>
-
             <div>Registered domain changed</div>
             <div>${a.registered_domain_changed ? 'Yes' : 'No'}</div>
         </div>
@@ -254,6 +246,101 @@ function redirectSection(a, heading = 'Smart redirect-chain analysis') {
             Domain comparison may be approximate.
         </p>
     `;
+}
+
+/* Similar Website Finder */
+
+async function loadSimilarWebsites(output, scanId) {
+    const resultCard = output.querySelector('.resultbox');
+
+    if (!resultCard) return;
+
+    const section = document.createElement('section');
+    section.className = 'similar-section';
+    section.innerHTML = `
+        <h3>Similar Website Finder</h3>
+        <p class="subtle">Checking previously saved website investigations...</p>
+    `;
+
+    resultCard.appendChild(section);
+
+    try {
+        const data = await api(
+            `/api/scans/${encodeURIComponent(scanId)}/similar`
+        );
+
+        if (!resultCard.isConnected) return;
+
+        const matches = Array.isArray(data.matches)
+            ? data.matches
+            : [];
+
+        section.innerHTML = `
+            <h3>Similar Website Finder</h3>
+
+            <div class="similar-summary">
+                <div>
+                    <span>Previous scans compared</span>
+                    <strong>${Number(data.total_previous_scans) || 0}</strong>
+                </div>
+                <div>
+                    <span>Potential matches</span>
+                    <strong>${Number(data.match_count) || 0}</strong>
+                </div>
+            </div>
+
+            ${matches.length
+                ? `
+                    <h3>Potential lookalike websites</h3>
+                    <div class="history-table-wrap">
+                        <table class="tbl">
+                            <thead>
+                                <tr>
+                                    <th>WEBSITE</th>
+                                    <th>SIMILARITY</th>
+                                    <th>CLASSIFICATION</th>
+                                    <th>SCAN DATE</th>
+                                    <th>MATCH TYPE</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${matches.map(item => `
+                                    <tr>
+                                        <td>${esc(item.url || item.hostname)}</td>
+                                        <td>
+                                            <strong>${Number(item.similarity_percent) || 0}%</strong>
+                                        </td>
+                                        <td>${tag(item.classification || 'Inconclusive')}</td>
+                                        <td>${esc(when(item.created_at))}</td>
+                                        <td>${esc(item.match_label || 'Potential lookalike domain')}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                `
+                : `
+                    <div class="empty">
+                        No similar websites were found in the saved scan history.
+                    </div>
+                `
+            }
+
+            <p class="subtle similar-notice">
+                ${esc(data.notice || 'Domain similarity is an investigation signal, not proof of cloning or malicious activity.')}
+            </p>
+        `;
+
+    } catch (e) {
+        if (!resultCard.isConnected) return;
+
+        section.innerHTML = `
+            <h3>Similar Website Finder</h3>
+            <p class="subtle">
+                Similarity results could not be loaded: ${esc(e.message)}
+            </p>
+        `;
+    }
 }
 
 /* Display complete scan result */
@@ -373,6 +460,9 @@ function showResult(box, s) {
                 <pre>${esc(JSON.stringify(d, null, 2))}</pre>
             </details>
         </article>`;
+
+    // Load saved-history similarity results below the scan report.
+    loadSimilarWebsites(output, s.id);
 }
 
 /* Scan function */
@@ -783,3 +873,351 @@ async function loadML() {
 /* Open dashboard on startup */
 
 go('dashboard');
+
+/* =========================================================
+   GLOBAL WEBSITE DISCOVERY AND CANDIDATE VERIFICATION
+   Uses the existing backend discovery APIs.
+   ========================================================= */
+
+function addGlobalDiscovery(output, scan) {
+    const resultCard = output.querySelector('.resultbox');
+    if (!resultCard) return;
+
+    const details = scan.details || {};
+    const brand = details.brand_identification;
+
+    if (!brand || !brand.name || !brand.official_url) {
+        return;
+    }
+
+    const section = document.createElement('section');
+    section.className = 'discovery-section';
+
+    section.innerHTML = `
+        <h3>Global Similar Website Discovery</h3>
+
+        <p class="subtle">
+            Search indexed web results for websites related to
+            <strong>${esc(brand.name)}</strong>, then compare selected
+            candidates with the official reference.
+        </p>
+
+        <div class="discovery-controls">
+            <button type="button" class="discovery-search">
+                Discover similar websites
+            </button>
+        </div>
+
+        <div class="discovery-output">
+            <p class="subtle">
+                Search results are candidates only. They are not confirmed
+                phishing websites.
+            </p>
+        </div>
+    `;
+
+    resultCard.appendChild(section);
+
+    const searchButton = section.querySelector('.discovery-search');
+    const discoveryOutput = section.querySelector('.discovery-output');
+
+    searchButton.addEventListener('click', async () => {
+        searchButton.disabled = true;
+        searchButton.textContent = 'Searching the web…';
+
+        discoveryOutput.innerHTML = `
+            <div class="empty">
+                Searching indexed websites for ${esc(brand.name)}…
+            </div>
+        `;
+
+        try {
+            const data = await api('/api/website/discover', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    brand: brand.name
+                })
+            });
+
+            const candidates = Array.isArray(data.results)
+                ? data.results
+                : [];
+
+            if (!section.isConnected) return;
+
+            if (!candidates.length) {
+                discoveryOutput.innerHTML = `
+                    <div class="empty">
+                        No search candidates were returned.
+                    </div>
+                `;
+                return;
+            }
+
+            const candidateRows = candidates.map((item, index) => {
+                const url = String(item.url || '');
+                const title = String(item.title || item.domain || url);
+                const snippet = String(item.snippet || '');
+                const domain = String(item.domain || '');
+
+                return `
+                    <article class="discovery-candidate">
+                        <div class="discovery-candidate-head">
+                            <input
+                                type="checkbox"
+                                class="discovery-select"
+                                value="${esc(url)}"
+                                aria-label="Select candidate ${index + 1}"
+                            >
+
+                            <div class="discovery-candidate-content">
+                                <a
+                                    href="${esc(url)}"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >${esc(title)}</a>
+
+                                <p>${esc(url)}</p>
+
+                                ${snippet
+                                    ? `<p>${esc(snippet)}</p>`
+                                    : ''}
+
+                                <div class="discovery-meta">
+                                    <span>${esc(domain)}</span>
+                                    <span>Search candidate ${index + 1}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </article>
+                `;
+            }).join('');
+
+            discoveryOutput.innerHTML = `
+                <div class="discovery-summary">
+                    <p>
+                        <strong>${candidates.length}</strong>
+                        search candidates returned.
+                    </p>
+
+                    <p class="discovery-count">
+                        Select up to five candidates for page verification.
+                    </p>
+                </div>
+
+                <div class="discovery-candidates">
+                    ${candidateRows}
+                </div>
+
+                <div class="discovery-controls">
+                    <button type="button" class="verify-button">
+                        Verify selected websites
+                    </button>
+                </div>
+
+                <div class="discovery-results"></div>
+
+                <div class="discovery-notice">
+                    Search engine results may include legitimate websites,
+                    articles, unrelated pages and hosted content.
+                    A search result is not proof of phishing or cloning.
+                </div>
+            `;
+
+            const checkboxes = [
+                ...discoveryOutput.querySelectorAll('.discovery-select')
+            ];
+
+            checkboxes.forEach(checkbox => {
+                checkbox.addEventListener('change', () => {
+                    const selected = checkboxes.filter(x => x.checked);
+
+                    if (selected.length > 5) {
+                        checkbox.checked = false;
+                        alert('You can verify a maximum of five websites at a time.');
+                    }
+                });
+            });
+
+            const verifyButton =
+                discoveryOutput.querySelector('.verify-button');
+
+            verifyButton.addEventListener('click', async () => {
+                const selected = checkboxes
+                    .filter(x => x.checked)
+                    .map(x => x.value)
+                    .filter(Boolean)
+                    .slice(0, 5);
+
+                const resultsBox =
+                    discoveryOutput.querySelector('.discovery-results');
+
+                if (!selected.length) {
+                    alert('Select at least one candidate website first.');
+                    return;
+                }
+
+                verifyButton.disabled = true;
+                verifyButton.textContent = 'Verifying websites…';
+
+                resultsBox.innerHTML = `
+                    <div class="empty">
+                        Comparing selected websites with the official
+                        ${esc(brand.name)} reference…
+                    </div>
+                `;
+
+                try {
+                    const verification = await api(
+                        '/api/website/verify-candidates',
+                        {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                brand: brand.name,
+                                official_url: brand.official_url,
+                                candidates: selected
+                            })
+                        }
+                    );
+
+                    const results = Array.isArray(verification.results)
+                        ? verification.results
+                        : [];
+
+                    resultsBox.innerHTML = `
+                        <h3>Website verification results</h3>
+
+                        <p class="subtle">
+                            ${results.length} candidate websites processed.
+                        </p>
+
+                        ${results.length
+                            ? `
+                                <div class="history-table-wrap">
+                                    <table class="tbl discovery-results-table">
+                                        <thead>
+                                            <tr>
+                                                <th>WEBSITE</th>
+                                                <th>SIMILARITY</th>
+                                                <th>CLASSIFICATION</th>
+                                                <th>VERIFICATION</th>
+                                            </tr>
+                                        </thead>
+
+                                        <tbody>
+                                            ${results.map(item => {
+                                                const classification =
+                                                    item.classification || 'Unverified';
+
+                                                const status =
+                                                    item.verification_status || 'Not available';
+
+                                                const similarity =
+                                                    Number(item.similarity_percent);
+
+                                                const similarityText =
+                                                    Number.isFinite(similarity)
+                                                        ? `${similarity}%`
+                                                        : 'Not available';
+
+                                                const statusClass =
+                                                    classification === 'Potential Clone'
+                                                        ? 'warning'
+                                                        : classification === 'Unverified'
+                                                            ? ''
+                                                            : 'verified';
+
+                                                return `
+                                                    <tr>
+                                                        <td>
+                                                            <a
+                                                                href="${esc(item.final_url || item.url || '#')}"
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                            >
+                                                                ${esc(item.hostname || item.url || 'Unknown')}
+                                                            </a>
+                                                            <p class="subtle">
+                                                                ${esc(item.reason || '')}
+                                                            </p>
+                                                        </td>
+
+                                                        <td>
+                                                            <strong>${esc(similarityText)}</strong>
+                                                        </td>
+
+                                                        <td>
+                                                            ${tag(classification)}
+                                                        </td>
+
+                                                        <td>
+                                                            <span class="discovery-status ${statusClass}">
+                                                                ${esc(status)}
+                                                            </span>
+                                                        </td>
+                                                    </tr>
+                                                `;
+                                            }).join('')}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            `
+                            : `
+                                <div class="empty">
+                                    No verification results were returned.
+                                </div>
+                            `
+                        }
+
+                        <div class="discovery-notice">
+                            ${esc(
+                                verification.notice ||
+                                'Page similarity is an investigation signal, not proof of website ownership, cloning or malicious activity.'
+                            )}
+                        </div>
+                    `;
+
+                } catch (error) {
+                    resultsBox.innerHTML = `
+                        <div class="error">
+                            <strong>Candidate verification failed.</strong>
+                            <p>${esc(error.message)}</p>
+                        </div>
+                    `;
+                } finally {
+                    verifyButton.disabled = false;
+                    verifyButton.textContent = 'Verify selected websites';
+                }
+            });
+
+        } catch (error) {
+            discoveryOutput.innerHTML = `
+                <div class="error">
+                    <strong>Website discovery failed.</strong>
+                    <p>${esc(error.message)}</p>
+                </div>
+            `;
+        } finally {
+            searchButton.disabled = false;
+            searchButton.textContent = 'Discover similar websites';
+        }
+    });
+}
+
+/* Attach global discovery to newly displayed scan results. */
+
+const originalShowResult = showResult;
+
+showResult = function(box, scan) {
+    originalShowResult(box, scan);
+
+    const output = $(box);
+
+    if (output) {
+        addGlobalDiscovery(output, scan);
+    }
+};
