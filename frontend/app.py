@@ -1275,3 +1275,22 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=port
     )
+def get_previous_website_scans(exclude_id=None):
+    with _conn() as c:
+        if exclude_id:
+            rows = c.execute(
+                """SELECT * FROM scans
+                   WHERE scan_type='website' AND id != ?
+                   ORDER BY created_at DESC
+                   LIMIT 500""",
+                (exclude_id,)
+            ).fetchall()
+        else:
+            rows = c.execute(
+                """SELECT * FROM scans
+                   WHERE scan_type='website'
+                   ORDER BY created_at DESC
+                   LIMIT 500"""
+            ).fetchall()
+
+    return [_row(r) for r in rows]
