@@ -3,6 +3,7 @@
 
 import logging
 import os
+import re
 from difflib import SequenceMatcher
 from urllib.parse import urlparse
 
@@ -38,7 +39,6 @@ app = Flask(
 )
 
 CORS(app)
-
 database.init_db()
 
 FREESERP_API_URL = "https://freeserp.ai/api.php"
@@ -73,6 +73,49 @@ def hostname_similarity(host_a, host_b):
         (host_a or "").lower(),
         (host_b or "").lower()
     ).ratio()
+
+
+def normalize_brand(brand):
+    """Normalize a brand name for hostname matching."""
+    return re.sub(r"[^a-z0-9]", "", str(brand or "").lower())
+
+
+def brand_hostname_impersonation(brand, candidate_host, official_host):
+    """
+    Detect a brand name embedded in a different registered domain.
+
+    This is a warning signal, not proof of phishing.
+    """
+    brand_token = normalize_brand(brand)
+
+    if not brand_token or not candidate_host or not official_host:
+        return False
+
+    candidate_domain = website_analyzer.registered_domain(
+        candidate_host
+    )
+
+    official_domain = website_analyzer.registered_domain(
+        official_host
+    )
+
+    # A candidate on the official registered domain is not flagged
+    # by this particular check.
+    if candidate_domain == official_domain:
+        return False
+
+    labels = candidate_host.lower().split(".")
+
+    # Check hostname labels except the final TLD-like label.
+    # Example: microsoft-login.be -> microsoft-login.
+    # cloud.microsoft does not trigger this rule because
+    # "microsoft" is the final label.
+    searchable_labels = labels[:-1]
+
+    return any(
+        brand_token in re.sub(r"[^a-z0-9]", "", label)
+        for label in searchable_labels
+    )
 
 
 def discover_result_fields(item):
@@ -321,14 +364,13 @@ def verify_candidates():
             error="A maximum of five candidates can be verified at once."
         ), 400
 
-    # Fetch the trusted reference once for all comparisons.
+    # Fetch the official reference once.
     try:
         ref_status, ref_html, ref_final, ref_redirects = (
             website_analyzer.fetch(official_url)
         )
 
         reference_page = website_analyzer.parse_html(ref_html)
-
         reference_host = get_hostname(ref_final)
 
     except ValueError as exc:
@@ -368,7 +410,6 @@ def verify_candidates():
         }
 
         try:
-            # Fetch candidate with existing public-host protections.
             status, html, final_url, redirects = (
                 website_analyzer.fetch(candidate_url)
             )
@@ -376,7 +417,6 @@ def verify_candidates():
             candidate_page = website_analyzer.parse_html(html)
             candidate_host = get_hostname(final_url)
 
-            # Reuse the project's existing page comparison algorithm.
             comparison = website_analyzer.compare_pages(
                 candidate_page,
                 reference_page,
@@ -396,6 +436,36 @@ def verify_candidates():
                 1
             )
 
+            reason = (
+                f"Page similarity to the official reference: "
+                f"{similarity_percent}%."
+            )
+
+            # Additional brand-hostname impersonation check.
+            # This does not change the content similarity score.
+            brand_mismatch = brand_hostname_impersonation(
+                brand,
+                candidate_host,
+                reference_host
+            )
+
+            if brand_mismatch:
+                classification = "Suspicious"
+
+                warning = (
+                    f"The hostname contains the brand name '{brand}', "
+                    "but uses a different registered domain from "
+                    "the official reference. This is a potential "
+                    "brand-impersonation signal requiring manual review."
+                )
+
+                reason = warning + " " + reason
+
+                if not isinstance(evidence, list):
+                    evidence = [str(evidence)]
+
+                evidence.append(warning)
+
             candidate_result.update({
                 "url": candidate_url,
                 "final_url": final_url,
@@ -403,13 +473,11 @@ def verify_candidates():
                 "classification": classification,
                 "verification_status": "Compared with official reference",
                 "similarity_percent": similarity_percent,
-                "reason": (
-                    f"Page similarity to the official reference: "
-                    f"{similarity_percent}%."
-                ),
+                "reason": reason,
                 "evidence": evidence,
                 "comparison": comparison,
-                "http_status": status
+                "http_status": status,
+                "brand_hostname_mismatch": brand_mismatch
             })
 
         except ValueError as exc:
@@ -425,6 +493,7 @@ def verify_candidates():
                 "Candidate verification failed for %s",
                 candidate_url
             )
+
             candidate_result["reason"] = (
                 "An unexpected error prevented this candidate from being verified."
             )
@@ -436,16 +505,23 @@ def verify_candidates():
         if item["verification_status"] == "Compared with official reference"
     )
 
+    suspicious_count = sum(
+        1 for item in results
+        if item["classification"] == "Suspicious"
+    )
+
     return jsonify({
         "success": True,
         "brand": brand,
         "official_url": ref_final,
         "total_candidates": len(candidates),
         "verified": verified_count,
+        "suspicious_candidates": suspicious_count,
         "results": results,
         "notice": (
             "Similarity scores describe page-content resemblance. "
-            "They do not independently prove phishing, ownership or cloning."
+            "Brand-hostname mismatch warnings are separate URL signals. "
+            "Neither independently proves phishing, ownership or cloning."
         )
     })
 
@@ -522,8 +598,6 @@ def similar_websites(sid):
             == website_analyzer.registered_domain(previous_host)
         )
 
-        # Include strong hostname similarities or a shared
-        # approximate registered domain.
         if similarity < 0.50 and not same_registered_domain:
             continue
 
