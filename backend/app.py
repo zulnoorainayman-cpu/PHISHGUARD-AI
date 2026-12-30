@@ -3,8 +3,10 @@
 
 import logging
 import os
-import requests
+from difflib import SequenceMatcher
+from urllib.parse import urlparse
 
+import requests
 from flask import Flask, jsonify, request, send_file, send_from_directory
 from flask_cors import CORS
 
@@ -44,6 +46,76 @@ FREESERP_TIMEOUT = (5, 20)
 
 
 # =========================================================
+# SHARED HELPERS
+# =========================================================
+
+def get_hostname(url):
+    """Safely extract a lowercase hostname from a URL."""
+    try:
+        value = str(url or "").strip()
+
+        if not value:
+            return ""
+
+        if "://" not in value:
+            value = "https://" + value
+
+        return (urlparse(value).hostname or "").lower().rstrip(".")
+
+    except ValueError:
+        return ""
+
+
+def hostname_similarity(host_a, host_b):
+    """Calculate approximate hostname similarity."""
+    return SequenceMatcher(
+        None,
+        (host_a or "").lower(),
+        (host_b or "").lower()
+    ).ratio()
+
+
+def discover_result_fields(item):
+    """Normalize external search results for the frontend."""
+    if not isinstance(item, dict):
+        return None
+
+    url = (
+        item.get("url")
+        or item.get("link")
+        or item.get("href")
+        or ""
+    )
+
+    if not isinstance(url, str) or not url.strip():
+        return None
+
+    url = url.strip()
+
+    title = (
+        item.get("title")
+        or item.get("name")
+        or get_hostname(url)
+        or "Untitled website"
+    )
+
+    snippet = (
+        item.get("snippet")
+        or item.get("description")
+        or item.get("content")
+        or ""
+    )
+
+    return {
+        "title": str(title),
+        "url": url,
+        "snippet": str(snippet),
+        "description": str(snippet),
+        "domain": get_hostname(url)
+    }
+
+
+# =========================================================
 # HOME AND STATUS
 # =========================================================
 
@@ -78,28 +150,35 @@ def model_status():
 def website_scan():
     data = request.get_json(silent=True) or {}
 
+    url = str(data.get("url", "")).strip()
+    reference_url = str(data.get("reference_url", "")).strip()
+    mode = data.get("mode", "reference")
+
+    if not url:
+        return jsonify(error="Enter a website URL."), 400
+
     try:
-        cls, summary, ev, details = website_analyzer.analyze(
-            data.get("url", ""),
-            data.get("reference_url", "").strip(),
-            data.get("mode", "reference")
+        cls, summary, evidence, details = website_analyzer.analyze(
+            url,
+            reference_url,
+            mode
         )
 
-    except ValueError as e:
-        return jsonify(error=str(e)), 400
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
 
-    except Exception as e:
+    except Exception:
         logging.exception("Website scan failed")
         return jsonify(
-            error=f"Could not fetch the site: {str(e)[:120]}"
+            error="Website analysis could not be completed."
         ), 502
 
     sid = database.save_scan(
         "website",
-        data["url"],
+        url,
         cls,
         summary,
-        ev,
+        evidence,
         details
     )
 
@@ -130,10 +209,14 @@ def discover_websites():
         query = f"{brand} login"
 
     if not query:
-        return jsonify(error="A brand or search query is required"), 400
+        return jsonify(
+            error="A brand or search query is required."
+        ), 400
 
     if len(query) > 200:
-        return jsonify(error="Search query is too long"), 400
+        return jsonify(
+            error="Search query is too long."
+        ), 400
 
     try:
         response = requests.get(
@@ -151,11 +234,10 @@ def discover_websites():
         )
 
         response.raise_for_status()
-
         search_data = response.json()
 
     except requests.RequestException:
-        logging.exception("Global website discovery request failed")
+        logging.exception("Global discovery request failed")
         return jsonify(
             error="The external search service is temporarily unavailable."
         ), 502
@@ -166,39 +248,28 @@ def discover_websites():
             error="The search service returned an invalid response."
         ), 502
 
-    if not isinstance(search_data, dict) or not search_data.get("ok"):
+    if not isinstance(search_data, dict):
         return jsonify(
-            error="The search service could not complete the discovery request."
+            error="The search service returned an unexpected response."
+        ), 502
+
+    if not search_data.get("ok"):
+        return jsonify(
+            error="The search service could not complete the request."
         ), 502
 
     raw_results = search_data.get("results", [])
 
+    if not isinstance(raw_results, list):
+        raw_results = []
+
     results = []
 
     for item in raw_results:
-        if not isinstance(item, dict):
-            continue
+        normalized = discover_result_fields(item)
 
-        url = (
-            item.get("url")
-            or item.get("link")
-            or item.get("href")
-            or ""
-        )
-
-        if not url:
-            continue
-
-        results.append({
-            "title": item.get("title", "Untitled website"),
-            "url": url,
-            "description": (
-                item.get("description")
-                or item.get("snippet")
-                or ""
-            ),
-            "domain": item.get("domain", "")
-        })
+        if normalized:
+            results.append(normalized)
 
     return jsonify({
         "success": True,
@@ -212,64 +283,170 @@ def discover_websites():
         "results": results,
         "notice": (
             "Search results are unverified candidates. "
-            "Investigate websites before drawing conclusions."
+            "They are not confirmed phishing websites."
         )
     })
 
 
 # =========================================================
-# VERIFY DISCOVERED CANDIDATES
+# VERIFY DISCOVERED WEBSITES AGAINST OFFICIAL REFERENCE
 # =========================================================
 
 @app.post("/api/website/verify-candidates")
 def verify_candidates():
+
     data = request.get_json(silent=True) or {}
 
+    brand = str(data.get("brand", "")).strip()
+    official_url = str(data.get("official_url", "")).strip()
     candidates = data.get("candidates", [])
 
-    if not isinstance(candidates, list):
-        return jsonify(error="Candidates must be a list"), 400
+    if not official_url:
+        return jsonify(
+            error="The official reference URL is required."
+        ), 400
 
-    # Candidate verification is performed through the normal
-    # website scanner so existing safeguards remain active.
+    if not isinstance(candidates, list):
+        return jsonify(
+            error="Candidates must be a list."
+        ), 400
+
+    if not candidates:
+        return jsonify(
+            error="Select at least one candidate website."
+        ), 400
+
+    if len(candidates) > 5:
+        return jsonify(
+            error="A maximum of five candidates can be verified at once."
+        ), 400
+
+    # Fetch the trusted reference once for all comparisons.
+    try:
+        ref_status, ref_html, ref_final, ref_redirects = (
+            website_analyzer.fetch(official_url)
+        )
+
+        reference_page = website_analyzer.parse_html(ref_html)
+
+        reference_host = get_hostname(ref_final)
+
+    except ValueError as exc:
+        return jsonify(
+            error=f"Official reference URL rejected: {str(exc)}"
+        ), 400
+
+    except Exception:
+        logging.exception("Official reference retrieval failed")
+        return jsonify(
+            error="Could not retrieve the official reference website."
+        ), 502
+
     results = []
 
-    for candidate in candidates[:10]:
-        if isinstance(candidate, str):
-            url = candidate
-        elif isinstance(candidate, dict):
-            url = candidate.get("url", "")
+    for candidate in candidates:
+
+        if isinstance(candidate, dict):
+            candidate_url = str(
+                candidate.get("url", "")
+            ).strip()
+        elif isinstance(candidate, str):
+            candidate_url = candidate.strip()
         else:
             continue
 
-        if not url:
+        if not candidate_url:
             continue
 
+        candidate_result = {
+            "url": candidate_url,
+            "hostname": get_hostname(candidate_url),
+            "classification": "Unverified",
+            "verification_status": "Could not verify",
+            "similarity_percent": None,
+            "reason": ""
+        }
+
         try:
-            cls, summary, evidence, details = website_analyzer.analyze(
-                url,
-                "",
-                "automatic"
+            # Fetch candidate with existing public-host protections.
+            status, html, final_url, redirects = (
+                website_analyzer.fetch(candidate_url)
             )
 
-            results.append({
-                "url": url,
-                "classification": cls,
-                "summary": summary,
+            candidate_page = website_analyzer.parse_html(html)
+            candidate_host = get_hostname(final_url)
+
+            # Reuse the project's existing page comparison algorithm.
+            comparison = website_analyzer.compare_pages(
+                candidate_page,
+                reference_page,
+                candidate_host,
+                reference_host
+            )
+
+            classification, evidence = website_analyzer.classify(
+                candidate_page,
+                candidate_host,
+                comparison,
+                urlparse(final_url).scheme.lower() == "https"
+            )
+
+            similarity_percent = round(
+                comparison["score"] * 100,
+                1
+            )
+
+            candidate_result.update({
+                "url": candidate_url,
+                "final_url": final_url,
+                "hostname": candidate_host,
+                "classification": classification,
+                "verification_status": "Compared with official reference",
+                "similarity_percent": similarity_percent,
+                "reason": (
+                    f"Page similarity to the official reference: "
+                    f"{similarity_percent}%."
+                ),
                 "evidence": evidence,
-                "details": details
+                "comparison": comparison,
+                "http_status": status
             })
 
-        except Exception as e:
-            results.append({
-                "url": url,
-                "error": str(e)[:120]
-            })
+        except ValueError as exc:
+            candidate_result["reason"] = str(exc)
+
+        except requests.RequestException as exc:
+            candidate_result["reason"] = (
+                website_analyzer._network_error(exc)
+            )
+
+        except Exception:
+            logging.exception(
+                "Candidate verification failed for %s",
+                candidate_url
+            )
+            candidate_result["reason"] = (
+                "An unexpected error prevented this candidate from being verified."
+            )
+
+        results.append(candidate_result)
+
+    verified_count = sum(
+        1 for item in results
+        if item["verification_status"] == "Compared with official reference"
+    )
 
     return jsonify({
         "success": True,
-        "verified": len(results),
-        "results": results
+        "brand": brand,
+        "official_url": ref_final,
+        "total_candidates": len(candidates),
+        "verified": verified_count,
+        "results": results,
+        "notice": (
+            "Similarity scores describe page-content resemblance. "
+            "They do not independently prove phishing, ownership or cloning."
+        )
     })
 
 
@@ -311,25 +488,16 @@ def similar_websites(sid):
         return jsonify(error="Scan not found"), 404
 
     if current.get("scan_type") != "website":
-        return jsonify(error="This feature supports website scans only"), 400
+        return jsonify(
+            error="This feature supports website scans only."
+        ), 400
 
-    def hostname(url):
-        from urllib.parse import urlsplit
+    current_host = get_hostname(current.get("target"))
 
-        value = str(url or "").strip()
-
-        if not value:
-            return ""
-
-        if "://" not in value:
-            value = "https://" + value
-
-        try:
-            return (urlsplit(value).hostname or "").lower()
-        except ValueError:
-            return ""
-
-    current_host = hostname(current.get("target"))
+    if not current_host:
+        return jsonify(
+            error="Could not identify the scanned website hostname."
+        ), 400
 
     previous_scans = database.get_previous_website_scans(
         exclude_id=sid
@@ -339,23 +507,36 @@ def similar_websites(sid):
 
     for previous in previous_scans:
 
-        previous_host = hostname(previous.get("target"))
+        previous_host = get_hostname(previous.get("target"))
 
         if not previous_host:
             continue
 
-        if previous_host == current_host:
-            reason = "Same website hostname"
-        elif (
-            current_host
-            and (
-                current_host in previous_host
-                or previous_host in current_host
-            )
-        ):
-            reason = "Related website hostname"
-        else:
+        similarity = hostname_similarity(
+            current_host,
+            previous_host
+        )
+
+        same_registered_domain = (
+            website_analyzer.registered_domain(current_host)
+            == website_analyzer.registered_domain(previous_host)
+        )
+
+        # Include strong hostname similarities or a shared
+        # approximate registered domain.
+        if similarity < 0.50 and not same_registered_domain:
             continue
+
+        similarity_percent = round(similarity * 100, 1)
+
+        if same_registered_domain:
+            match_label = "Same registered domain"
+        elif similarity >= 0.80:
+            match_label = "Strong hostname resemblance"
+        elif similarity >= 0.65:
+            match_label = "Moderate hostname resemblance"
+        else:
+            match_label = "Possible hostname resemblance"
 
         matches.append({
             "id": previous.get("id"),
@@ -363,8 +544,14 @@ def similar_websites(sid):
             "hostname": previous_host,
             "classification": previous.get("classification"),
             "created_at": previous.get("created_at"),
-            "reason": reason
+            "similarity_percent": similarity_percent,
+            "match_label": match_label
         })
+
+    matches.sort(
+        key=lambda item: item["similarity_percent"],
+        reverse=True
+    )
 
     return jsonify({
         "success": True,
@@ -374,8 +561,8 @@ def similar_websites(sid):
         "match_count": len(matches),
         "matches": matches,
         "notice": (
-            "Matches are based on previously saved website scan hostnames. "
-            "They do not establish that websites are clones."
+            "Hostname similarity is an investigation signal. "
+            "It does not establish that websites are clones."
         )
     })
 
@@ -386,6 +573,7 @@ def similar_websites(sid):
 
 @app.delete("/api/scans/<sid>")
 def delete_scan(sid):
+
     if not database.delete_scan(sid):
         return jsonify(error="Scan not found"), 404
 
@@ -403,17 +591,21 @@ def delete_scan(sid):
 
 @app.get("/api/scans/<sid>/report.<fmt>")
 def report(sid, fmt):
-    s = database.get_scan(sid)
 
-    if not s or fmt not in ("pdf", "csv"):
+    result = database.get_scan(sid)
+
+    if not result or fmt not in ("pdf", "csv"):
         return jsonify(error="Not found"), 404
 
     if fmt == "pdf":
-        file_path = report_generator.make_pdf(s)
+        file_path = report_generator.make_pdf(result)
     else:
-        file_path = report_generator.make_csv(s)
+        file_path = report_generator.make_csv(result)
 
-    return send_file(file_path, as_attachment=True)
+    return send_file(
+        file_path,
+        as_attachment=True
+    )
 
 
 # =========================================================
@@ -421,6 +613,7 @@ def report(sid, fmt):
 # =========================================================
 
 if __name__ == "__main__":
+
     port = int(os.environ.get("PORT", 5000))
 
     print(
